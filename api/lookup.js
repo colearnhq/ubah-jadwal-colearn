@@ -1,5 +1,6 @@
-const APPS_SCRIPT_URL =
-  'https://script.google.com/macros/s/AKfycbwxitwa0fRjdG54j0fEkf-rX9KfxiSaNuAzo0JNhP2CwUbtRJB4h7TORhGb1Wt44f_oyA/exec';
+
+const APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL;
+const API_KEY = process.env.STAGING_API_KEY;
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -9,6 +10,13 @@ export default async function handler(req, res) {
     return res.status(405).json({
       status: 'error',
       error: 'Method not allowed'
+    });
+  }
+
+  if (!APPS_SCRIPT_URL || !API_KEY) {
+    return res.status(500).json({
+      status: 'error',
+      error: 'Konfigurasi staging belum lengkap'
     });
   }
 
@@ -25,10 +33,16 @@ export default async function handler(req, res) {
   const timeout = setTimeout(() => controller.abort(), 15000);
 
   try {
-    const url =
-      `${APPS_SCRIPT_URL}?action=lookup&hp=${encodeURIComponent(hp)}`;
-
-    const response = await fetch(url, {
+    const response = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        action: 'lookup',
+        api_key: API_KEY,
+        hp: hp
+      }),
       redirect: 'follow',
       signal: controller.signal
     });
@@ -42,14 +56,11 @@ export default async function handler(req, res) {
     if (data.status === 'error' || data.success === false) {
       return res.status(502).json({
         status: 'error',
-        error: data.error || 'Gagal membaca data murid'
+        error: 'Gagal membaca data murid'
       });
     }
 
-    if (
-      data.status !== 'found' &&
-      data.status !== 'not_found'
-    ) {
+    if (!['found', 'not_found', 'multiple_found'].includes(data.status)) {
       throw new Error('Respons lookup tidak valid');
     }
 
@@ -57,7 +68,18 @@ export default async function handler(req, res) {
       data.status === 'found' &&
       (!data.data || !data.data.user_id)
     ) {
-      throw new Error('Data user_id murid belum tersedia');
+      throw new Error('Data user_id belum tersedia');
+    }
+
+    if (
+      data.status === 'multiple_found' &&
+      (
+        !Array.isArray(data.students) ||
+        data.students.length < 2 ||
+        data.students.some(student => !student || !student.user_id)
+      )
+    ) {
+      throw new Error('Daftar murid tidak valid');
     }
 
     return res.status(200).json(data);
