@@ -1,5 +1,9 @@
-const APPS_SCRIPT_URL =
-  'https://script.google.com/macros/s/AKfycbwxitwa0fRjdG54j0fEkf-rX9KfxiSaNuAzo0JNhP2CwUbtRJB4h7TORhGb1Wt44f_oyA/exec';
+
+const APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL;
+const API_KEY =
+  process.env.VERCEL_ENV === 'production'
+    ? process.env.PRODUCTION_API_KEY
+    : process.env.STAGING_API_KEY;
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -10,6 +14,13 @@ export default async function handler(req, res) {
     return res.status(405).json({
       success: false,
       error: 'Method not allowed'
+    });
+  }
+
+  if (!APPS_SCRIPT_URL || !API_KEY) {
+    return res.status(500).json({
+      success: false,
+      error: 'Konfigurasi staging belum lengkap.'
     });
   }
 
@@ -30,11 +41,16 @@ export default async function handler(req, res) {
   const timeout = setTimeout(() => controller.abort(), 20000);
 
   try {
-    const url =
-      `${APPS_SCRIPT_URL}?action=history&user_id=` +
-      encodeURIComponent(userId.trim());
-
-    const response = await fetch(url, {
+    const response = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8'
+      },
+      body: JSON.stringify({
+        action: 'history',
+        user_id: userId.trim(),
+        api_key: API_KEY
+      }),
       redirect: 'follow',
       signal: controller.signal
     });
@@ -48,7 +64,7 @@ export default async function handler(req, res) {
     if (data.success !== true) {
       return res.status(502).json({
         success: false,
-        error: data.error || 'Riwayat belum dapat dimuat.'
+        error: 'Riwayat belum dapat dimuat.'
       });
     }
 
