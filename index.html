@@ -908,16 +908,26 @@
           encodeURIComponent(phone)
         );
 
-        if (
-          result.status !== 'found' ||
-          !result.data?.user_id
-        ) {
-          throw new Error(
-            'Nomor HP belum ditemukan. Periksa kembali nomor yang terdaftar.'
-          );
+        if (result.status === 'multiple_found' && Array.isArray(result.students)) {
+          const students = result.students;
+          const chosen = await new Promise(resolve => {
+            const panel = document.createElement('div');
+            panel.innerHTML = `<label for="student-choice">Pilih nama murid</label><select id="student-choice"><option value="">Pilih murid</option>${students.map((x,i)=>`<option value="${i}">${esc(x.name)} — Kelas ${esc(x.grade)}</option>`).join('')}</select><button type="button" class="primary">Lanjut</button><button type="button" class="secondary">Batal</button>`;
+            $('lookup-form').append(panel);
+            const select = panel.querySelector('select');
+            const buttons = panel.querySelectorAll('button');
+            buttons[0].disabled = true;
+            select.onchange = () => { buttons[0].disabled = select.value === ''; };
+            buttons[0].onclick = () => { panel.remove(); resolve(students[Number(select.value)]); };
+            buttons[1].onclick = () => { panel.remove(); resolve(null); };
+          });
+          if (!chosen) return;
+          state.student = chosen;
+        } else if (result.status === 'found' && result.data?.user_id) {
+          state.student = result.data;
+        } else {
+          throw new Error('Nomor HP belum ditemukan. Periksa kembali nomor yang terdaftar.');
         }
-
-        state.student = result.data;
         state.draft = {};
         state.reason = '';
         state.requests = null;
@@ -936,8 +946,7 @@
           Object.entries(
             state.attempt.jadwalBaru
           ).forEach(([name, item]) => {
-            state.draft[name] =
-              String(item.slot || '');
+            state.draft[name] = String(item.slot || '');
           });
 
           state.reason =
@@ -952,7 +961,7 @@
 
         state.busy = false;
 
-        if (openHistory) {
+        if (openHistory && (!path || path === state.student.user_id)) {
           await showHistory();
         } else {
           await showForm();
@@ -973,42 +982,10 @@
     }
 
     function subjects() {
-      const p = String(
-        state.student.package_name || ''
-      );
-
-      const result = [];
-
-      const grade = parseInt(
-        state.student.grade,
-        10
-      );
-
-      if (/matematika|\bmtk\b|\bmat\b/i.test(p)) {
-        result.push(
-          /2\s*x/i.test(p)
-            ? 'Matematika 2x/minggu'
-            : 'Matematika 1x/minggu'
-        );
-      }
-
-      if (
-        /\bipa\b/i.test(p) &&
-        grade >= 4 &&
-        grade <= 10
-      ) {
-        result.push('IPA');
-      }
-
-      if (/fisika/i.test(p) && grade >= 11) {
-        result.push('Fisika');
-      }
-
-      if (/kimia/i.test(p) && grade >= 11) {
-        result.push('Kimia');
-      }
-
-      return result;
+      return [...new Set((state.student.current_schedule || []).map(x => x.subject).filter(Boolean))];
+    }
+    function currentSchedule(subject) {
+      return (state.student.current_schedule || []).find(x => x.subject === subject) || {};
     }
 
     function choices(subject) {
@@ -1046,20 +1023,13 @@
             row.subject || ''
           ).trim();
 
-          const key = name === 'Matematika'
-            ? (
-              /2\s*x/i.test(String(row.frequency))
-                ? 'Matematika 2x/minggu'
-                : 'Matematika 1x/minggu'
-            )
-            : name;
-
+          const old = currentSchedule(subject);
+          const freq = /\(2x\)/i.test(old.slot_name || '') ? '2x' : '1x';
           return (
-            parseInt(row.course_grade, 10) ===
-              parseInt(state.student.grade, 10) &&
-            key === subject &&
+            String(row.course_grade) === String(old.grade) &&
+            name === subject && String(row.frequency) === freq &&
+            String(row.slot_name) !== String(old.slot_name) &&
             String(row.status).trim() === 'Available' &&
-            parseInt(row.sisa_kursi, 10) > 0 &&
             String(row.slot_name || '').trim()
           );
         })
@@ -1267,6 +1237,8 @@
 
         <form id="change-form">
           <section class="card">
+            <h2>Jadwal saat ini</h2>
+            ${(state.student.current_schedule || []).map(x=>`<div class="summary-row"><strong>${esc(x.subject)}</strong><span>${esc(x.schedule || 'Jadwal belum ditemukan')} ${esc(x.teacher_name || '')}</span></div>`).join('')}
             <h2>Pilih mapel dan jadwal</h2>
 
             <p class="muted small-gap">
@@ -1422,7 +1394,6 @@
                     }>
                     ${esc(
                       scheduleLabel(row) +
-                      ' (sisa: ' + row.sisa_kursi + ')' +
                       firstClass(
                         row.first_class_on_that_slot
                       )
@@ -1542,22 +1513,32 @@
         };
       });
 
-      const same = (
-        state.attempt &&
-        state.attempt.alasan === state.reason.trim() &&
-        JSON.stringify(state.attempt.jadwalBaru) ===
-          JSON.stringify(jadwalBaru)
-      );
-
-      const payload = {
-        action: 'submit',
-        user_id: state.student.user_id,
-        submission_key: same
-          ? state.attempt.submission_key
-          : crypto.randomUUID(),
-        alasan: state.reason.trim(),
-        jadwalBaru: jadwalBaru
-      };
+      const confirmation = {};
+      setSending(true);
+      $('send-button').textContent = 'Memeriksa jadwal...';
+      try {
+        const checked = await api('/api/submit', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({action:'validate',user_id:state.student.user_id,jadwalBaru})
+        });
+        if (!checked.success || !Array.isArray(checked.items)) throw new Error('Validasi jadwal gagal.');
+        for (const item of checked.items) {
+          if (item.risk !== 'No') {
+            if (!window.confirm(item.subject + ': ' + (item.detail || 'Risiko belum diketahui') + '\n\nTetap ajukan perubahan jadwal?')) {
+              setSending(false); $('send-button').textContent = 'Ajukan Perubahan Jadwal'; updateSummary(); return;
+            }
+            confirmation[item.subject] = true;
+          }
+        }
+      } catch(e) {
+        setSending(false); $('send-button').textContent = 'Ajukan Perubahan Jadwal'; updateSummary(); error(e.message); return;
+      }
+      const same = state.attempt && state.attempt.alasan === state.reason.trim() &&
+        JSON.stringify(state.attempt.jadwalBaru) === JSON.stringify(jadwalBaru) &&
+        JSON.stringify(state.attempt.missed_class_confirmation || {}) === JSON.stringify(confirmation);
+      const payload = {action:'submit',user_id:state.student.user_id,
+        submission_key:same ? state.attempt.submission_key : crypto.randomUUID(),
+        alasan:state.reason.trim(),jadwalBaru,missed_class_confirmation:confirmation};
 
       state.attempt = payload;
       write(pendingKey(), payload);
